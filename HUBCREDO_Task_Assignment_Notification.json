@@ -1,0 +1,573 @@
+{
+  "name": "HUBCREDO - Task Assignment Notification",
+  "nodes": [
+    {
+      "parameters": {
+        "functionCode": "// Handle full Jira issue data from \"Get Issue\" node\nconst issueData = items[0].json;\n\n// Handle array wrapper\nconst issue = Array.isArray(issueData) ? issueData[0] : issueData;\n\n// Validate we have the data we need\nif (!issue || !issue.fields) {\n  console.log(\"No issue fields found\");\n  return [];\n}\n\nconst fields = issue.fields;\n\n// Extract assignee information - handle null assignee\nlet assigneeAccountId = 'unassigned';\nlet assigneeName = 'Unassigned';\nlet assigneeEmail = '<REDACTED_EMAIL>';\n\nif (fields.assignee) {\n  assigneeAccountId = fields.assignee.accountId || 'unknown';\n  assigneeName = fields.assignee.displayName || 'Unknown';\n  assigneeEmail = fields.assignee.emailAddress || '<REDACTED_EMAIL>';\n}\n\nconsole.log(\"Assignee:\", assigneeName, \"Email:\", assigneeEmail);\n\n// Extract all task details\nconst issueKey = issue.key;\nconst taskTitle = fields.summary || 'No Title';\n\n// Handle description\nlet taskDescription = 'No description provided';\nif (fields.description) {\n  if (typeof fields.description === 'string') {\n    taskDescription = fields.description;\n  } else if (fields.description && fields.description.content) {\n    taskDescription = fields.description.content\n      .map(node => {\n        if (node.content) {\n          return node.content.map(n => n.text || '').join(' ');\n        }\n        return '';\n      })\n      .join('\\n');\n  }\n}\n\nconst dueDate = fields.duedate || 'No due date set';\nconst priority = fields.priority?.name || 'Medium';\nconst issueType = fields.issuetype?.name || 'Task';\nconst projectKey = fields.project?.key || '';\nconst projectName = fields.project?.name || '';\n\n// Build Jira URL\nconst jiraBaseUrl = issue.self?.split('/rest/api')[0] || 'https://hubcredo.atlassian.net';\nconst jiraUrl = `${jiraBaseUrl}/browse/${issueKey}`;\n\n// Calculate expected time\nconst estimateSeconds = fields.timeoriginalestimate || 0;\nconst estimateHours = Math.round(estimateSeconds / 3600);\nconst expectedTime = estimateHours > 0 ? `${estimateHours} hours` : 'Not estimated';\n\n// Get reporter info\nconst reporterName = fields.reporter?.displayName || 'Unknown';\nconst createdDate = fields.created || '';\n\nconsole.log(\"SUCCESS - Extracted data for:\", issueKey);\n\n// ALWAYS return output, even if no assignee\nreturn [{\n  json: {\n    assigneeAccountId,\n    assigneeName,\n    assigneeEmail,\n    issueKey,\n    taskTitle,\n    taskDescription,\n    dueDate,\n    priority,\n    issueType,\n    jiraUrl,\n    expectedTime,\n    projectKey,\n    projectName,\n    reporterName,\n    createdDate\n  }\n}];"
+      },
+      "id": "1c8b1cb0-9971-4d19-ae3e-bb53214d1251",
+      "name": "Extract Jira Data",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        48,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "user",
+        "operation": "getAll",
+        "returnAll": true
+      },
+      "id": "f54d520b-ef90-4f60-bf7d-fdb6fe5df781",
+      "name": "Get Slack User by Email",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [
+        -512,
+        -80
+      ],
+      "webhookId": "<REDACTED_WEBHOOK_ID>",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "<REDACTED_CREDENTIAL_ID>", "name": "<REDACTED_CREDENTIAL_NAME>"
+        }
+      },
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "functionCode": "// Build Slack Message with Start and Blocker URLs\nconst taskData = $node[\"Extract Jira Data\"].json;\nconst sheetData = items[0].json;\nconst assigneeName = taskData.assigneeName;\nconst slackUserId = sheetData['Slack ID'];\nconst issueKey = taskData.issueKey;\nconst jiraUrl = taskData.jiraUrl;\nconst taskTitle = taskData.taskTitle;\nconst assigneeAccountId = taskData.assigneeAccountId; // NEW\n\n// Updated webhook URLs with new paths\nconst webhookBaseUrl = \"https://<REDACTED_N8N_HOST>/webhook\";\n\n// Build URLs with parameters - INCLUDING assignee_id\nconst startTaskUrl = `${webhookBaseUrl}/task-action-get?action=start&issue=${issueKey}&user=${slackUserId}&name=${encodeURIComponent(assigneeName)}&title=${encodeURIComponent(taskTitle)}&assignee_id=${assigneeAccountId}`;\nconst blockerUrl = `${webhookBaseUrl}/task-action-get?action=blocker&issue=${issueKey}&user=${slackUserId}&name=${encodeURIComponent(assigneeName)}&title=${encodeURIComponent(taskTitle)}&assignee_id=${assigneeAccountId}`;\n\nconst mentionText = `<@${slackUserId}>`;\n\nconst blocks = [\n  {\n    \"type\": \"header\",\n    \"text\": {\n      \"type\": \"plain_text\",\n      \"text\": \"🎯 New Task Assigned\",\n      \"emoji\": true\n    }\n  },\n  {\n    \"type\": \"section\",\n    \"text\": {\n      \"type\": \"mrkdwn\",\n      \"text\": `*Assigned to:* ${mentionText}\\n*Task:* ${taskTitle}\\n*Issue:* ${issueKey}\\n*Priority:* ${taskData.priority}\\n*Due Date:* ${taskData.dueDate}`\n    }\n  },\n  {\n    \"type\": \"section\",\n    \"text\": {\n      \"type\": \"mrkdwn\",\n      \"text\": `*Description:*\\n${taskData.taskDescription || 'No description'}`\n    }\n  },\n  {\n    \"type\": \"divider\"\n  },\n  {\n    \"type\": \"actions\",\n    \"elements\": [\n      {\n        \"type\": \"button\",\n        \"text\": {\n          \"type\": \"plain_text\",\n          \"text\": \"🚀 Start Task\",\n          \"emoji\": true\n        },\n        \"style\": \"primary\",\n        \"url\": startTaskUrl\n      },\n      {\n        \"type\": \"button\",\n        \"text\": {\n          \"type\": \"plain_text\",\n          \"text\": \"🚫 Report Blocker\",\n          \"emoji\": true\n        },\n        \"style\": \"danger\",\n        \"url\": blockerUrl\n      },\n      {\n        \"type\": \"button\",\n        \"text\": {\n          \"type\": \"plain_text\",\n          \"text\": \"👀 View in Jira\",\n          \"emoji\": true\n        },\n        \"url\": jiraUrl\n      }\n    ]\n  }\n];\n\nreturn [{\n  json: {\n    blocks: blocks,\n    text: `New task assigned to ${assigneeName}: ${taskTitle}`\n  }\n}];"
+      },
+      "id": "acddf2fd-3f92-49e3-ac44-24d5743670c6",
+      "name": "Build Slack Message",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        480,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.slackUserId }}"
+        },
+        "text": "={{ $json.text }}",
+        "otherOptions": {}
+      },
+      "id": "8d79ea0a-8f35-42f6-bbcf-25aed33ae41a",
+      "name": "Send Slack DM",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        400
+      ],
+      "webhookId": "<REDACTED_WEBHOOK_ID>",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "<REDACTED_CREDENTIAL_ID>", "name": "<REDACTED_CREDENTIAL_NAME>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "value": "10100",
+          "mode": "list",
+          "cachedResultName": "Hubcredo Internal System "
+        },
+        "issueType": {
+          "__rl": true,
+          "value": "10145",
+          "mode": "list",
+          "cachedResultName": "Task"
+        },
+        "summary": "test",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        -704,
+        -80
+      ],
+      "id": "750ad1e3-c9d5-4c30-bea2-649daf4344eb",
+      "name": "Create an issue",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "<REDACTED_CREDENTIAL_ID>", "name": "<REDACTED_CREDENTIAL_NAME>"
+        }
+      },
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "issueKey": "={{ $json.issue.key }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        -432,
+        192
+      ],
+      "id": "721dea7e-5378-46ad-ad95-c4ecdfd42a14",
+      "name": "Get an issue",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "<REDACTED_CREDENTIAL_ID>", "name": "<REDACTED_CREDENTIAL_NAME>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://hubcredo.atlassian.net/rest/api/3/user?accountId={{ $json.assigneeAccountId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "jiraSoftwareCloudApi",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        -320,
+        -80
+      ],
+      "id": "ab2954d6-a0d0-4199-8233-b551362d947b",
+      "name": "HTTP Request",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "<REDACTED_CREDENTIAL_ID>", "name": "<REDACTED_CREDENTIAL_NAME>"
+        }
+      },
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "1qHL8DuvBeZPNJFJDKJZWRE8U4MQYkM1U7AnNMuSH-8c",
+          "mode": "list",
+          "cachedResultName": "Jira Internal",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/<REDACTED_SHEET_ID>/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/<REDACTED_SHEET_ID>/edit#gid=0"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "Jira Username",
+              "lookupValue": "={{ $json.assigneeName }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        256,
+        192
+      ],
+      "id": "f3ecd966-832c-4dd8-b948-1b2c1239e513",
+      "name": "Get row(s) in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "<REDACTED_CREDENTIAL_ID>", "name": "<REDACTED_CREDENTIAL_NAME>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer <SLACK_BOT_TOKEN>"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json; charset=utf-8"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  channel: \"C0A5X191B5H\",\n  blocks: $json.blocks,\n  text: $json.text\n}) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        688,
+        192
+      ],
+      "id": "bb6c959f-816d-41a3-b691-71256f213136",
+      "name": "HTTP Request1",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "<REDACTED_CREDENTIAL_ID>", "name": "<REDACTED_CREDENTIAL_NAME>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "events": [
+          "jira:issue_created",
+          "jira:issue_updated"
+        ],
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.jiraTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -976,
+        192
+      ],
+      "id": "27d3d39e-92b4-435c-b05c-82f62d37eb60",
+      "name": "Jira Trigger",
+      "webhookId": "<REDACTED_WEBHOOK_ID>",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "<REDACTED_CREDENTIAL_ID>", "name": "<REDACTED_CREDENTIAL_NAME>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "path": "95f0e4be-0d3f-413e-8499-6ae74b2594c5",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -32,
+        -32
+      ],
+      "id": "779b5c19-2905-484e-8bff-73fc75e672e2",
+      "name": "Webhook",
+      "webhookId": "<REDACTED_WEBHOOK_ID>",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<REDACTED_CREDENTIAL_ID>", "name": "<REDACTED_CREDENTIAL_NAME>"
+        }
+      },
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get the data\nconst webhookEvent = $input.first().json.webhookEvent;\nconst changelog = $input.first().json.changelog;\n\n// If it's a new issue, always allow\nif (webhookEvent === 'jira:issue_created') {\n  return $input.all();\n}\n\n// If it's an update, check if ONLY comment was added\nif (webhookEvent === 'jira:issue_updated' && changelog && changelog.items) {\n  // Check if there are any changes OTHER than comment\n  const hasNonCommentChanges = changelog.items.some(item => item.field !== 'comment');\n  \n  if (hasNonCommentChanges) {\n    // There are real changes, allow it\n    return $input.all();\n  } else {\n    // Only comment was added, block it\n    console.log('Blocked: Only comment added');\n    return [];\n  }\n}\n\n// Default: allow\nreturn $input.all();"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -768,
+        192
+      ],
+      "id": "86c2a449-5c47-405a-95de-b5885617f13d",
+      "name": "Code in JavaScript"
+    }
+  ],
+  "connections": {
+    "Extract Jira Data": {
+      "main": [
+        [
+          {
+            "node": "Get row(s) in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Slack Message": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create an issue": {
+      "main": [
+        []
+      ]
+    },
+    "Get an issue": {
+      "main": [
+        [
+          {
+            "node": "Extract Jira Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get row(s) in sheet": {
+      "main": [
+        [
+          {
+            "node": "Build Slack Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request1": {
+      "main": [
+        []
+      ]
+    },
+    "Jira Trigger": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Get an issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": {
+    "node:Jira Trigger": {
+      "endpoint": "/webhooks/1.0/webhook"
+    }
+  },
+  "pinData": {
+    "Jira Trigger": [
+      {
+        "json": {
+          "timestamp": 1768384863832,
+          "webhookEvent": "jira:issue_updated",
+          "issue_event_type_name": "issue_updated",
+          "user": {
+            "self": "https://hubcredo.atlassian.net/rest/api/2/user?accountId=712020%3Aeeeef831-9f1f-4e78-b687-88468ebf0624",
+            "accountId": "712020:eeeef831-9f1f-4e78-b687-88468ebf0624",
+            "avatarUrls": {
+              "48x48": "https://secure.gravatar.com/avatar/951d3d2e4b336bfe5b15cb4c51b10251?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FM-5.png",
+              "24x24": "https://secure.gravatar.com/avatar/951d3d2e4b336bfe5b15cb4c51b10251?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FM-5.png",
+              "16x16": "https://secure.gravatar.com/avatar/951d3d2e4b336bfe5b15cb4c51b10251?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FM-5.png",
+              "32x32": "https://secure.gravatar.com/avatar/951d3d2e4b336bfe5b15cb4c51b10251?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FM-5.png"
+            },
+            "displayName": "Malleshwari",
+            "active": true,
+            "timeZone": "Asia/Calcutta",
+            "accountType": "atlassian"
+          },
+          "issue": {
+            "id": "10334",
+            "self": "https://hubcredo.atlassian.net/rest/api/2/issue/10334",
+            "key": "HIS-32",
+            "fields": {
+              "statuscategorychangedate": "2026-01-14T15:27:44.986+0530",
+              "issuetype": {
+                "self": "https://hubcredo.atlassian.net/rest/api/2/issuetype/10145",
+                "id": "10145",
+                "description": "A small, distinct piece of work.",
+                "iconUrl": "https://hubcredo.atlassian.net/rest/api/2/universal_avatar/view/type/issuetype/avatar/10318?size=medium",
+                "name": "Task",
+                "subtask": false,
+                "avatarId": 10318,
+                "entityId": "dfb6e72a-62c9-4876-af5c-5d2fed977e45",
+                "hierarchyLevel": 0
+              },
+              "components": [],
+              "timespent": null,
+              "customfield_10171": null,
+              "timeoriginalestimate": null,
+              "description": "abcdsed",
+              "customfield_10097": null,
+              "project": {
+                "self": "https://hubcredo.atlassian.net/rest/api/2/project/10100",
+                "id": "10100",
+                "key": "HIS",
+                "name": "Hubcredo Internal System",
+                "projectTypeKey": "business",
+                "simplified": true,
+                "avatarUrls": {
+                  "48x48": "https://hubcredo.atlassian.net/rest/api/2/universal_avatar/view/type/project/avatar/10409",
+                  "24x24": "https://hubcredo.atlassian.net/rest/api/2/universal_avatar/view/type/project/avatar/10409?size=small",
+                  "16x16": "https://hubcredo.atlassian.net/rest/api/2/universal_avatar/view/type/project/avatar/10409?size=xsmall",
+                  "32x32": "https://hubcredo.atlassian.net/rest/api/2/universal_avatar/view/type/project/avatar/10409?size=medium"
+                }
+              },
+              "fixVersions": [],
+              "statusCategory": {
+                "self": "https://hubcredo.atlassian.net/rest/api/2/statuscategory/2",
+                "id": 2,
+                "key": "new",
+                "colorName": "blue-gray",
+                "name": "New"
+              },
+              "aggregatetimespent": null,
+              "resolution": null,
+              "timetracking": {},
+              "customfield_10015": null,
+              "security": null,
+              "attachment": [],
+              "aggregatetimeestimate": null,
+              "resolutiondate": null,
+              "workratio": -1,
+              "summary": "Wednesday testing",
+              "lastViewed": "2026-01-14T15:28:00.134+0530",
+              "watches": {
+                "self": "https://hubcredo.atlassian.net/rest/api/2/issue/HIS-32/watchers",
+                "watchCount": 1,
+                "isWatching": true
+              },
+              "creator": {
+                "self": "https://hubcredo.atlassian.net/rest/api/2/user?accountId=712020%3Aeeeef831-9f1f-4e78-b687-88468ebf0624",
+                "accountId": "712020:eeeef831-9f1f-4e78-b687-88468ebf0624",
+                "avatarUrls": {
+                  "48x48": "https://secure.gravatar.com/avatar/951d3d2e4b336bfe5b15cb4c51b10251?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FM-5.png",
+                  "24x24": "https://secure.gravatar.com/avatar/951d3d2e4b336bfe5b15cb4c51b10251?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FM-5.png",
+                  "16x16": "https://secure.gravatar.com/avatar/951d3d2e4b336bfe5b15cb4c51b10251?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FM-5.png",
+                  "32x32": "https://secure.gravatar.com/avatar/951d3d2e4b336bfe5b15cb4c51b10251?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FM-5.png"
+                },
+                "displayName": "Malleshwari",
+                "active": true,
+                "timeZone": "Asia/Calcutta",
+                "accountType": "atlassian"
+              },
+              "subtasks": [],
+              "created": "2026-01-14T15:27:44.714+0530",
+              "reporter": {
+                "self": "https://hubcredo.atlassian.net/rest/api/2/user?accountId=712020%3Aeeeef831-9f1f-4e78-b687-88468ebf0624",
+                "accountId": "712020:eeeef831-9f1f-4e78-b687-88468ebf0624",
+                "avatarUrls": {
+                  "48x48": "https://secure.gravatar.com/avatar/951d3d2e4b336bfe5b15cb4c51b10251?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FM-5.png",
+                  "24x24": "https://secure.gravatar.com/avatar/951d3d2e4b336bfe5b15cb4c51b10251?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FM-5.png",
+                  "16x16": "https://secure.gravatar.com/avatar/951d3d2e4b336bfe5b15cb4c51b10251?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FM-5.png",
+                  "32x32": "https://secure.gravatar.com/avatar/951d3d2e4b336bfe5b15cb4c51b10251?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FM-5.png"
+                },
+                "displayName": "Malleshwari",
+                "active": true,
+                "timeZone": "Asia/Calcutta",
+                "accountType": "atlassian"
+              },
+              "aggregateprogress": {
+                "progress": 0,
+                "total": 0
+              },
+              "priority": {
+                "self": "https://hubcredo.atlassian.net/rest/api/2/priority/3",
+                "iconUrl": "https://hubcredo.atlassian.net/images/icons/priorities/medium_new.svg",
+                "name": "Medium",
+                "id": "3"
+              },
+              "customfield_10001": null,
+              "labels": [
+                "BLOCKED"
+              ],
+              "environment": null,
+              "customfield_10019": "0|i0009r:",
+              "timeestimate": null,
+              "aggregatetimeoriginalestimate": null,
+              "versions": [],
+              "duedate": "2026-01-21",
+              "progress": {
+                "progress": 0,
+                "total": 0
+              },
+              "issuelinks": [],
+              "votes": {
+                "self": "https://hubcredo.atlassian.net/rest/api/2/issue/HIS-32/votes",
+                "votes": 0,
+                "hasVoted": false
+              },
+              "assignee": {
+                "self": "https://hubcredo.atlassian.net/rest/api/2/user?accountId=712020%3A57d4cc70-e843-4bfa-b4ec-7401d6b34f52",
+                "accountId": "712020:57d4cc70-e843-4bfa-b4ec-7401d6b34f52",
+                "avatarUrls": {
+                  "48x48": "https://secure.gravatar.com/avatar/8da67fbb1a8e946793f316fb9339ad11?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FB-4.png",
+                  "24x24": "https://secure.gravatar.com/avatar/8da67fbb1a8e946793f316fb9339ad11?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FB-4.png",
+                  "16x16": "https://secure.gravatar.com/avatar/8da67fbb1a8e946793f316fb9339ad11?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FB-4.png",
+                  "32x32": "https://secure.gravatar.com/avatar/8da67fbb1a8e946793f316fb9339ad11?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FB-4.png"
+                },
+                "displayName": "bafnavanshita00",
+                "active": true,
+                "timeZone": "Asia/Calcutta",
+                "accountType": "atlassian"
+              },
+              "updated": "2026-01-14T15:31:03.832+0530",
+              "status": {
+                "self": "https://hubcredo.atlassian.net/rest/api/2/status/10083",
+                "description": "",
+                "iconUrl": "https://hubcredo.atlassian.net/",
+                "name": "To Do",
+                "id": "10083",
+                "statusCategory": {
+                  "self": "https://hubcredo.atlassian.net/rest/api/2/statuscategory/2",
+                  "id": 2,
+                  "key": "new",
+                  "colorName": "blue-gray",
+                  "name": "New"
+                }
+              }
+            }
+          },
+          "changelog": {
+            "id": "10396",
+            "items": [
+              {
+                "field": "labels",
+                "fieldtype": "jira",
+                "fieldId": "labels",
+                "from": null,
+                "fromString": "",
+                "to": null,
+                "toString": "BLOCKED"
+              }
+            ]
+          },
+          "triggeredByUser": "712020:eeeef831-9f1f-4e78-b687-88468ebf0624"
+        }
+      }
+    ]
+  },
+  "triggerCount": 1,
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}
